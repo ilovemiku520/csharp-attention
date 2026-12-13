@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Attention.csproj" />
+  <Project Path="example/Example.csproj" />
+  <Project Path="tests/Attention.Tests.csproj" />
+</Solution>
