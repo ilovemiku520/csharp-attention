@@ -9,7 +9,8 @@ public static class AttentionTests
         Action[] tests =
         {
             MatchesOriginal, ScaledScores, ExtremeLogits, UnequalLengths,
-            OneKey, EmptyQuery, InvalidArguments, NonFiniteResults, AllocationCheck
+            OneKey, EmptyQuery, InvalidArguments, NonFiniteResults, AllocationCheck,
+            CachedPrefixes, CachedStepBoundsAndRetry, CachedStepAllocations
         };
         foreach (var test in tests)
         {
@@ -132,6 +133,93 @@ public static class AttentionTests
         Console.WriteLine($"Allocated bytes including output (512 × 8): {original} -> {optimized}");
         if (optimized >= original / 10)
             throw new Exception("Expected at least a 90% reduction for this input shape.");
+    }
+
+    private static void CachedPrefixes()
+    {
+        const int tokens = 17, keyWidth = 4, valueWidth = 3;
+        foreach (bool scaled in new[] { false, true })
+        {
+            var random = new Random(412);
+            var cache = new AttentionKvCache(tokens, keyWidth, valueWidth, scaled);
+            var keys = new double[tokens, keyWidth];
+            var values = new double[tokens, valueWidth];
+            var q = new double[keyWidth];
+            var k = new double[keyWidth];
+            var v = new double[valueWidth];
+            var actual = new double[valueWidth];
+
+            for (int i = 0; i < tokens; i++)
+            {
+                var query = new double[1, keyWidth];
+                for (int j = 0; j < keyWidth; j++)
+                {
+                    query[0, j] = q[j] = 2 * random.NextDouble() - 1;
+                    keys[i, j] = k[j] = 2 * random.NextDouble() - 1;
+                }
+                for (int j = 0; j < valueWidth; j++)
+                    values[i, j] = v[j] = 2 * random.NextDouble() - 1;
+
+                // Compare each token to a dense calculation restricted to its prefix.
+                var prefixKeys = new double[i + 1, keyWidth];
+                var prefixValues = new double[i + 1, valueWidth];
+                Array.Copy(keys, prefixKeys, prefixKeys.Length);
+                Array.Copy(values, prefixValues, prefixValues.Length);
+                double[,] expected = scaled ? Model.ForwardScaled(query, prefixKeys, prefixValues)
+                                            : Model.Forward(query, prefixKeys, prefixValues);
+                cache.ForwardStep(q, k, v, actual);
+                for (int j = 0; j < valueWidth; j++)
+                    if (!double.IsFinite(actual[j]) || Math.Abs(expected[0, j] - actual[j]) > 1e-12)
+                        throw new Exception($"Wrong cached result at step {i}, column {j}.");
+            }
+        }
+    }
+
+    private static void CachedStepBoundsAndRetry()
+    {
+        Throws<ArgumentOutOfRangeException>(() => new AttentionKvCache(0, 1, 1));
+        Throws<ArgumentOutOfRangeException>(() => new AttentionKvCache(3, -1, 1));
+        Throws<ArgumentOutOfRangeException>(() => new AttentionKvCache(3, 1, 0));
+        var cache = new AttentionKvCache(2, 1, 1);
+        var one = new[] { 1.0 };
+        var output = new[] { 99.0 };
+        var empty = Array.Empty<double>();
+        Throws<ArgumentException>(() => cache.ForwardStep(empty, one, one, output));
+        Throws<ArgumentException>(() => cache.ForwardStep(one, empty, one, output));
+        Throws<ArgumentException>(() => cache.ForwardStep(one, one, empty, output));
+        Throws<ArgumentException>(() => cache.ForwardStep(one, one, one, empty));
+        cache.ForwardStep(one, new[] { 1000.0 }, one, output);
+        var huge = new[] { double.MaxValue };
+        Throws<ArithmeticException>(() => cache.ForwardStep(huge, huge, one, output));
+        Throws<ArithmeticException>(() => cache.ForwardStep(one, one, new[] { double.NaN }, output));
+        if (cache.Count != 1 || output[0] != 1) throw new Exception("Failed step changed state.");
+
+        // Reuse output as input too. A failed step must not leave a phantom token.
+        var zero = new[] { 0.0 };
+        cache.ForwardStep(one, new[] { 999.0 }, zero, zero);
+        if (Math.Abs(zero[0] - 0.7310585786300049) > 1e-12 || !double.IsFinite(zero[0]))
+            throw new Exception("Wrong softmax at extreme logits.");
+        Throws<InvalidOperationException>(() => cache.ForwardStep(one, one, one, output));
+        if (cache.Count != cache.Capacity || output[0] != 1) throw new Exception("Wrong full-cache state.");
+
+        cache.Reset();
+        cache.ForwardStep(one, one, huge, output);
+        if (cache.Count != 1 || output[0] != double.MaxValue) throw new Exception("Reset kept old tokens.");
+    }
+
+    private static void CachedStepAllocations()
+    {
+        var cache = new AttentionKvCache(128, 8, 8);
+        var token = new double[8];
+        var output = new double[8];
+        cache.ForwardStep(token, token, token, output);
+        cache.Reset();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < cache.Capacity; i++)
+            cache.ForwardStep(token, token, token, output);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Console.WriteLine($"Managed bytes allocated by {cache.Count} warmed-up cached steps: {bytes}");
+        if (bytes != 0) throw new Exception("Expected zero per-step managed allocations.");
     }
 
     private static void Equal(double[,] expected, double[,] actual)

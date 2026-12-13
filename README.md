@@ -49,6 +49,24 @@ Softmax runs independently on each row. The table uses `m` queries, `n` key–va
 
 The query and key counts can differ, so the same method supports cross-attention. An empty query returns an empty output with the correct width. Keys and values must have at least one row and one column. Use finite inputs. Null or incompatible inputs raise argument exceptions. A non-finite dot product or weighted result raises `ArithmeticException`.
 
+## Decode one token at a time
+
+[AttentionKvCache](src/AttentionKvCache.cs) stores projected keys and values for one sequence and one attention head. Each call copies the new key and value into the cache, then computes the current query's attention over all tokens seen so far, including the new token. Earlier queries are never recomputed.
+
+```csharp
+var cache = new AttentionKvCache(capacity: 128, keyWidth: 2, valueWidth: 1);
+var output = new double[1];
+cache.ForwardStep(new double[] { 1, 0 }, new double[] { 1, 0 }, new double[] { 10 }, output);
+// output[0] == 10 because the first token sees only itself.
+cache.ForwardStep(new double[] { 0, 0 }, new double[] { 0, 1 }, new double[] { 20 }, output);
+// output[0] == 15 because the second query weights both values equally.
+cache.Reset(); // Reuse the same buffers for a new sequence.
+```
+
+The default uses the same scaling as `ForwardScaled`. Pass `scaled: false` to match `Forward`. Input and output spans can be reused between calls. A full cache raises `InvalidOperationException`. Failed steps preserve the token count, the prefix, and the caller's output. Use a separate cache for each concurrently decoded sequence.
+
+For capacity `C`, the internal buffers hold `C × (d + v + 1) + v` doubles. At prefix length `n`, a step takes O(n × (d + v)) time and makes no managed allocations. The tests compare each decoded prefix against the dense calculation and measure allocations across 128 successive steps using preallocated inputs and output.
+
 ## What changed
 
 - **Stable softmax.** Subtracting the largest score before exponentiation keeps the largest exponential at 1. Scores such as `[1000, 999]` and `[-1000, -1001]` produce the same valid weights. The dot products themselves must still fit in a `double`.
