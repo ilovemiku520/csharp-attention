@@ -56,13 +56,7 @@ public class Attention
                 if (score > maxScore) maxScore = score;
             }
 
-            // A common shift preserves softmax and makes its largest exponential 1.
-            double sum = 0;
-            for (int j = 0; j < keyCount; j++)
-            {
-                weights[j] = Math.Exp(weights[j] - maxScore);
-                sum += weights[j];
-            }
+            double sum = ExponentiateScores(weights, maxScore);
 
             // Read each value row contiguously and normalize before multiplying.
             for (int j = 0; j < keyCount; j++)
@@ -80,5 +74,17 @@ public class Attention
         }
 
         return output;
+    }
+
+    internal static double ExponentiateScores(Span<double> scores, double maxScore)
+    {
+        // A common shift preserves softmax and makes its largest exponential 1.
+        double sum = 0;
+        for (int i = 0; i < scores.Length; i++)
+        {
+            scores[i] = Math.Exp(scores[i] - maxScore);
+            sum += scores[i];
+        }
+        return sum;
     }
 }
