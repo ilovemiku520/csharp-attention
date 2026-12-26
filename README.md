@@ -67,3 +67,7 @@ On .NET 10 x64 on Windows, one warmed-up call with three 512 × 8 matrices alloc
 | One reusable row | 36,928 |
 
 That is **98.3% less managed allocation** for this shape. The test uses `GC.GetAllocatedBytesForCurrentThread()`. Exact counts depend on the runtime. Execution time was not measured.
+
+## License
+
+Original contributions are licensed under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE).
